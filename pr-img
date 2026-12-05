@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Upload images to github.com/corneliusroemer-agent/pr-assets and print Markdown to paste into a PR.
+# Usage: pr-img [--html WIDTH] FILE...
+# The repo is public: never upload screenshots of private, embargoed or personal data.
+set -euo pipefail
+
+repo=corneliusroemer-agent/pr-assets
+width=""
+
+if [[ ${1:-} == "--html" ]]; then
+  width=${2:?--html needs a width in pixels}
+  shift 2
+fi
+if [[ $# -eq 0 || ${1:-} == -h || ${1:-} == --help ]]; then
+  sed -n '2,4s/^# \{0,1\}//p' "$0"
+  exit 1
+fi
+
+# On the Mac the bot is a second, inactive gh account; in the devcontainer it is the only one.
+if [[ -z ${GH_TOKEN:-} ]]; then
+  GH_TOKEN=$(gh auth token -u corneliusroemer-agent 2>/dev/null || gh auth token)
+  export GH_TOKEN
+fi
+
+for f in "$@"; do
+  [[ -f $f ]] || { echo "pr-img: not a file: $f" >&2; exit 1; }
+  name=$(basename "$f")
+  safe=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '-')
+  hash=$( (shasum -a 256 "$f" 2>/dev/null || sha256sum "$f") | cut -c1-8)
+  dest="$(date -u +%Y/%m)/$(date -u +%Y%m%d-%H%M%S)-$hash-$safe"
+
+  url=$(
+    { printf '{"message":"Add %s","content":"' "$dest"
+      base64 < "$f" | tr -d '\n'
+      printf '"}'
+    } | timeout 120 gh api -X PUT "repos/$repo/contents/$dest" --input - --jq .content.download_url
+  )
+
+  alt=${name%.*}
+  if [[ -n $width ]]; then
+    printf '<img src="%s" alt="%s" width="%s">\n' "$url" "$alt" "$width"
+  else
+    printf '![%s](%s)\n' "$alt" "$url"
+  fi
+done
